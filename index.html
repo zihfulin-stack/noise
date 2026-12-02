@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="粉紅噪音">
+<meta name="theme-color" content="#14111a">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.json">
+<title>粉紅噪音</title>
+<style>
+  :root{
+    --bg:#14111a; --card:#1f1a28; --card2:#2a2335; --line:#3a3147;
+    --text:#f1ecf5; --dim:#a79db4; --pink:#ff8fb8; --pink2:#ffb3cf; --accent:#ff6fa3;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang TC","Noto Sans TC",sans-serif;
+    -webkit-user-select:none;user-select:none}
+  body{padding:calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 24px)}
+  h1{font-size:20px;font-weight:600;margin:4px 2px 14px;letter-spacing:.5px}
+  h1 small{font-size:12px;color:var(--dim);font-weight:400;margin-left:6px}
+  h2{font-size:13px;color:var(--dim);font-weight:500;margin:22px 4px 8px;letter-spacing:1px}
+
+  .player{display:flex;flex-direction:column;align-items:center;padding:8px 0 4px}
+  #playBtn{width:168px;height:168px;border-radius:50%;border:none;cursor:pointer;
+    background:radial-gradient(circle at 35% 30%,#ff9cc2,#e2558c 70%);
+    box-shadow:0 10px 40px rgba(255,111,163,.25),inset 0 -6px 16px rgba(0,0,0,.18);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;
+    transition:transform .12s, box-shadow .3s}
+  #playBtn:active{transform:scale(.96)}
+  #playBtn.on{animation:breathe 4s ease-in-out infinite}
+  @keyframes breathe{50%{box-shadow:0 10px 60px rgba(255,111,163,.5),inset 0 -6px 16px rgba(0,0,0,.18)}}
+  #playIcon{width:54px;height:54px}
+  #countdown{font-size:15px;margin-top:6px;font-variant-numeric:tabular-nums;opacity:.95;min-height:18px}
+  #status{font-size:13px;color:var(--dim);margin-top:12px;min-height:18px;text-align:center}
+
+  .types{display:flex;flex-direction:column;gap:8px}
+  .type{background:var(--card);border:1.5px solid transparent;border-radius:14px;padding:12px 12px 10px;
+    display:flex;gap:12px;align-items:center;cursor:pointer}
+  .type.sel{border-color:var(--pink);background:var(--card2)}
+  .type .txt{flex:1;min-width:0}
+  .type .name{font-size:16px;font-weight:600}
+  .type .badge{font-size:11px;background:var(--accent);color:#fff;border-radius:6px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+  .type .desc{font-size:12.5px;color:var(--dim);margin-top:3px;line-height:1.45}
+  .type svg{flex:none}
+
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{background:var(--card);border:1.5px solid transparent;color:var(--text);border-radius:999px;
+    padding:9px 15px;font-size:15px;cursor:pointer}
+  .chip.sel{border-color:var(--pink);background:var(--card2);color:var(--pink2)}
+  .row{display:flex;gap:8px;align-items:center;margin-top:10px}
+  .addBtn{background:transparent;border:1.5px dashed var(--line);color:var(--dim);border-radius:999px;padding:8px 14px;font-size:14px}
+  .seg{display:flex;background:var(--card);border-radius:12px;padding:3px}
+  .seg button{flex:1;background:transparent;border:none;color:var(--dim);padding:9px 0;font-size:15px;border-radius:9px}
+  .seg button.sel{background:var(--card2);color:var(--pink2)}
+  .note{font-size:12px;color:var(--dim);line-height:1.6;margin:22px 4px 0}
+</style>
+</head>
+<body>
+<h1>粉紅噪音<small>遮蔽人聲 · 定時關閉</small></h1>
+
+<div class="player">
+  <button id="playBtn" aria-label="播放">
+    <svg id="playIcon" viewBox="0 0 24 24" fill="#fff"><path id="iconPath" d="M8 5v14l11-7z"/></svg>
+    <div id="countdown"></div>
+  </button>
+  <div id="status">準備中…</div>
+</div>
+
+<h2>噪音種類</h2>
+<div class="types" id="types"></div>
+
+<h2>定時關閉</h2>
+<div class="chips" id="timers"></div>
+<div class="row" id="addRow" style="display:none">
+  <button class="addBtn" id="add15">＋15 分鐘</button>
+  <button class="addBtn" id="sub15">－15 分鐘</button>
+</div>
+
+<h2>強度</h2>
+<div class="seg" id="levels"></div>
+
+<p class="note">
+  · 鎖定螢幕後會繼續播放，鎖定畫面也能暫停。音量用側邊音量鍵調；如果最小音量還是太大聲，就把「強度」調低。<br>
+  · 定時結束前 30 秒會慢慢淡出。<br>
+  · 右邊小圖是每個八度的能量（50 Hz–16 kHz，標準粉紅 = 平線），粉紅色區塊是 1–4 kHz 人聲子音頻段，這一段能量越多，遮蔽人聲的效果越好。
+</p>
+
+<audio id="audio" playsinline preload="auto" style="display:none"></audio>
+
+<!-- ====== DSP（主執行緒與 Worker 共用） ====== -->
+<script id="dsp">
+const SR = 44100;
+const NFFT = 1 << 21;           // 約 47.5 秒，IFFT 產生的訊號本身就是週期性的 → 循環無接縫
+
+function makeShapes(){
+  const bw = (f, fc, n, hp) => { const r = hp ? fc / f : f / fc; return 1 / Math.sqrt(1 + Math.pow(r, 2 * n)); };
+  const db = x => Math.pow(10, x / 20);
+  const bell = (f, f0, gdb, oct) => { const x = Math.log2(f / f0) / oct; return db(gdb * Math.exp(-0.5 * x * x)); };
+  const shelf = (f, fc, gdb) => db(gdb / (1 + Math.pow(fc / f, 2)));
+  return {
+    speech: { name: '語音遮蔽', badge: '推薦',
+      desc: '粉紅噪音加強 1–4 kHz 子音頻段、壓低 6 kHz 以上的嘶聲，最能讓人聽不清楚別人講話。',
+      fn: f => Math.pow(f, -0.5) * bell(f, 2000, 5, 1.0) * shelf(f, 6000, -6) * bw(f, 120, 2, 1) * bw(f, 12000, 4, 0) },
+    pink:   { name: '標準粉紅',
+      desc: '−3 dB/oct，每個八度能量相同。通用、自然，像穩定的瀑布聲。',
+      fn: f => Math.pow(f, -0.5) * bw(f, 40, 2, 1) * bw(f, 16000, 4, 0) },
+    soft:   { name: '柔和遮蔽',
+      desc: '約 −4.5 dB/oct，接近辦公室 sound masking 的頻譜，比粉紅噪音不刺耳，適合長時間開著。',
+      fn: f => Math.pow(f, -0.75) * bell(f, 1500, 2, 1.2) * bw(f, 60, 2, 1) * bw(f, 10000, 4, 0) },
+    rain:   { name: '雨聲粉紅', rain: true,
+      desc: '粉紅底噪加上細密的雨滴聲，頻譜接近粉紅但更自然、比較耐聽。',
+      fn: f => Math.pow(f, -0.5) * shelf(f, 3000, 3) * bw(f, 80, 2, 1) * bw(f, 14000, 4, 0) },
+    deep:   { name: '深沉粉紅',
+      desc: '介於粉紅和棕噪音之間，低沉溫和、適合睡覺；遮蔽人聲的效果比上面幾種弱。',
+      fn: f => Math.pow(f, -0.9) * bw(f, 30, 2, 1) * bw(f, 8000, 4, 0) },
+  };
+}
+
+function dspCore(){
+  const SH = makeShapes();
+  const N = NFFT;
+  let cosT = null, sinT = null;
+  function tables(){
+    if (cosT) return;
+    cosT = new Float64Array(N / 2); sinT = new Float64Array(N / 2);
+    for (let i = 0; i < N / 2; i++){ const a = 2 * Math.PI * i / N; cosT[i] = Math.cos(a); sinT[i] = Math.sin(a); }
+  }
+  // in-place 反向 FFT（radix-2，不做 1/N 縮放，之後會正規化）
+  function ifft(re, im){
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++){
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j){ let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let len = 2; len <= n; len <<= 1){
+      const half = len >> 1, step = n / len;
+      for (let i = 0; i < n; i += len){
+        for (let j = 0, k = 0; j < half; j++, k += step){
+          const wr = cosT[k], wi = sinT[k];
+          const a = i + j, b = a + half;
+          const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - xr; im[b] = im[a] - xi;
+          re[a] += xr; im[a] += xi;
+        }
+      }
+    }
+  }
+  function aWeight(f){
+    const f2 = f * f;
+    const ra = (148693636 * f2 * f2) /
+      ((f2 + 424.36) * Math.sqrt((f2 + 11599.29) * (f2 + 544496.41)) * (f2 + 148693636));
+    return ra / 0.7943;   // 1 kHz ≈ 0 dB
+  }
+  function setBin(re, im, idx, h){
+    let u = Math.random(); if (u < 1e-12) u = 1e-12;
+    const r = Math.sqrt(-2 * Math.log(u)) * h, th = 2 * Math.PI * Math.random();
+    re[idx] = r * Math.cos(th); im[idx] = r * Math.sin(th);
+  }
+  // 產生立體聲：複數白雜訊 × 對稱的頻譜形狀 → IFFT 後實部、虛部是兩條互相獨立的同頻譜雜訊
+  function generate(type){
+    tables();
+    const s = SH[type];
+    const re = new Float64Array(N), im = new Float64Array(N);
+    let Pu = 0, Pa = 0;
+    for (let k = 1; k <= N / 2; k++){
+      const f = k * SR / N, h = s.fn(f), a = h * aWeight(f);
+      Pu += h * h; Pa += a * a;
+      setBin(re, im, k, h);
+      if (k !== N / 2) setBin(re, im, N - k, h);
+    }
+    ifft(re, im);
+    let sum = 0;
+    for (let i = 0; i < N; i++) sum += re[i] * re[i] + im[i] * im[i];
+    const rms = Math.sqrt(sum / (2 * N));
+    // 正規化：讓各種噪音的 A 加權響度接近一致，但限制未加權 RMS 以免削波
+    const TARGET_A = 0.10, MAX_RMS = 0.16;
+    let g = TARGET_A / (rms * Math.sqrt(Pa / Pu));
+    if (rms * g > MAX_RMS) g = MAX_RMS / rms;
+
+    if (s.rain){
+      const count = Math.round(240 * N / SR);
+      for (let d = 0; d < count; d++){
+        const t0 = (Math.random() * N) | 0;
+        const amp = rms * (0.35 + 2.2 * Math.pow(Math.random(), 4));
+        const tau = SR * (0.0008 + 0.004 * Math.random());
+        const len = Math.min((tau * 6) | 0, 1500);
+        const w = 2 * Math.PI * (1200 + 4500 * Math.random()) / SR, ph = Math.random() * 6.283;
+        const pan = Math.random(), gl = Math.sqrt(1 - pan), gr = Math.sqrt(pan);
+        const dec = Math.exp(-1 / tau), cw = Math.cos(w), sw = Math.sin(w);
+        let prev = 0, env = amp, sr = Math.sin(ph), cr = Math.cos(ph);
+        for (let i = 0; i < len; i++){
+          const wn = Math.random() * 2 - 1, hp = wn - prev; prev = wn;
+          const v = env * (i < 8 ? i / 8 : 1) * (0.6 * sr + 0.5 * hp);
+          env *= dec;
+          const ns = sr * cw + cr * sw; cr = cr * cw - sr * sw; sr = ns;   // 正弦遞迴
+          const idx = (t0 + i) & (N - 1);
+          re[idx] += v * gl; im[idx] += v * gr;
+        }
+      }
+    }
+    const soft = x => {
+      const a = Math.abs(x);
+      return a < 0.8 ? x : Math.sign(x) * (0.8 + 0.2 * Math.tanh((a - 0.8) / 0.2));
+    };
+    const L = new Float32Array(N), R = new Float32Array(N);
+    for (let i = 0; i < N; i++){ L[i] = soft(re[i] * g); R[i] = soft(im[i] * g); }
+    return { L, R };
+  }
+  return { generate };
+}
+</script>
+
+<!-- ====== App ====== -->
+<script>
+(() => {
+  const SHAPES = makeShapes();
+  const ORDER = ['speech', 'pink', 'soft', 'rain', 'deep'];
+  const TIMERS = [0, 15, 30, 45, 60, 90, 120];
+  const LEVELS = [{ k: 'low', n: '低', g: 0.25 }, { k: 'mid', n: '中', g: 0.5 }, { k: 'high', n: '高', g: 1.0 }];
+  const FADE_SEC = 30;
+
+  const $ = id => document.getElementById(id);
+  const audio = $('audio');
+  const store = {
+    get(k, d){ try { const v = localStorage.getItem('pinknoise.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v){ try { localStorage.setItem('pinknoise.' + k, JSON.stringify(v)); } catch (e) {} }
+  };
+
+  let type = store.get('type', 'speech'); if (!SHAPES[type]) type = 'speech';
+  let timerMin = store.get('timer', 60); if (!TIMERS.includes(timerMin)) timerMin = 60;
+  let level = store.get('level', 'high'); if (!LEVELS.find(l => l.k === level)) level = 'high';
+
+  let data = null;        // { type, L, R }
+  let loopUrl = null, fadeUrl = null;
+  let playing = false, fading = false, switching = false;
+  let endAt = null;       // 定時結束的時間戳（ms）
+  let remainMs = null;    // 暫停時保留剩餘時間
+  let pendingPlay = false, genBusy = false, genQueued = null;
+
+  // ---------- Worker ----------
+  const workerSrc =
+    'const SR=' + SR + ';const NFFT=' + NFFT + ';' +
+    makeShapes.toString() + dspCore.toString() +
+    'const core=dspCore();onmessage=e=>{const t=e.data.type;const r=core.generate(t);' +
+    'postMessage({type:t,L:r.L,R:r.R},[r.L.buffer,r.R.buffer]);};';
+  const worker = new Worker(URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' })));
+  worker.onmessage = e => {
+    genBusy = false;
+    const { type: t, L, R } = e.data;
+    if (genQueued && genQueued !== t){ const q = genQueued; genQueued = null; requestGen(q); return; }
+    genQueued = null;
+    if (t !== type) { requestGen(type); return; }
+    data = { type: t, L, R };
+    rebuildLoop();
+    setStatus(playing || pendingPlay ? '' : '已就緒');
+    if (pendingPlay){ pendingPlay = false; startPlayback(); }
+    else if (playing && !fading){ swapSrc(loopUrl, true); }
+  };
+  function requestGen(t){
+    if (genBusy){ genQueued = t; return; }
+    genBusy = true;
+    setStatus('產生「' + SHAPES[t].name + '」中…');
+    worker.postMessage({ type: t });
+  }
+
+  // ---------- WAV ----------
+  function levelGain(){ return LEVELS.find(l => l.k === level).g; }
+  function encodeWav(L, R, start, frames, gain, fade){
+    const N = L.length;
+    const buf = new ArrayBuffer(44 + frames * 4), v = new DataView(buf);
+    const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    ws(0, 'RIFF'); v.setUint32(4, 36 + frames * 4, true); ws(8, 'WAVE');
+    ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+    v.setUint32(24, SR, true); v.setUint32(28, SR * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
+    ws(36, 'data'); v.setUint32(40, frames * 4, true);
+    const out = new Int16Array(buf, 44, frames * 2);
+    for (let i = 0; i < frames; i++){
+      const idx = (start + i) & (N - 1);
+      const g = fade ? gain * 0.5 * (1 + Math.cos(Math.PI * i / frames)) : gain;
+      let l = L[idx] * g * 32767, r = R[idx] * g * 32767;
+      out[2 * i] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+      out[2 * i + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  }
+  function rebuildLoop(){
+    if (!data) return;
+    const old = loopUrl;
+    loopUrl = encodeWav(data.L, data.R, 0, data.L.length, levelGain(), false);
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+  }
+  // 0.2 秒靜音，用來在使用者點擊當下解鎖 iOS 的音訊元素
+  const silentUrl = (() => {
+    const z = new Float32Array(8820);
+    return encodeWav(z, z, 0, 8820, 0, false);
+  })();
+
+  // ---------- 播放控制 ----------
+  function swapSrc(url, loop){
+    switching = true;
+    audio.loop = loop;
+    audio.src = url;
+    const p = audio.play();
+    const done = () => { switching = false; };
+    if (p && p.then) p.then(done, err => { done(); onPlayError(err); }); else done();
+  }
+  function onPlayError(){
+    playing = false; pendingPlay = false;
+    setStatus('播放被系統擋下，請再按一次播放');
+    render();
+  }
+  function startPlayback(){
+    playing = true; fading = false;
+    if (timerMin > 0) endAt = Date.now() + (remainMs ?? timerMin * 60000);
+    else endAt = null;
+    remainMs = null;
+    swapSrc(loopUrl, true);
+    setMediaSession();
+    setStatus('');
+    render();
+  }
+  function play(){
+    if ('audioSession' in navigator){ try { navigator.audioSession.type = 'playback'; } catch (e) {} }
+    if (!loopUrl){
+      // 還在產生 → 先用靜音解鎖，產生完自動開始
+      pendingPlay = true;
+      switching = true; audio.loop = false; audio.src = silentUrl;
+      const p = audio.play(); if (p && p.then) p.then(() => switching = false, () => switching = false);
+      setStatus('產生中，好了會自動播放…');
+      render();
+      return;
+    }
+    startPlayback();
+  }
+  function pause(){                       // 使用者暫停：保留剩餘時間
+    if (endAt) remainMs = Math.max(0, endAt - Date.now());
+    if (fading){ remainMs = null; }       // 淡出中被暫停 → 下次從完整定時重新開始
+    endAt = null; fading = false; playing = false; pendingPlay = false;
+    switching = true; audio.pause(); switching = false;
+    render();
+  }
+  function stopAll(msg){                  // 定時到 → 完全停止
+    playing = false; fading = false; endAt = null; remainMs = null; pendingPlay = false;
+    switching = true; audio.pause(); switching = false;
+    if (loopUrl){ audio.loop = true; audio.src = loopUrl; }
+    setStatus(msg || '');
+    render();
+  }
+  function startFade(remMs){
+    if (!data) return;
+    fading = true;
+    const sec = Math.max(1, Math.min(FADE_SEC, remMs / 1000));
+    const pos = Math.floor((audio.currentTime || 0) * SR) & (data.L.length - 1);
+    const old = fadeUrl;
+    fadeUrl = encodeWav(data.L, data.R, pos, Math.floor(sec * SR), levelGain(), true);
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+    swapSrc(fadeUrl, false);
+    endAt = Date.now() + sec * 1000;
+  }
+  function cancelFade(){
+    if (!fading) return;
+    fading = false;
+    swapSrc(loopUrl, true);
+  }
+
+  audio.addEventListener('ended', () => { if (fading) stopAll('定時結束，已關閉'); });
+  // 系統造成的暫停 / 繼續（鎖定畫面控制、來電、拔耳機…）
+  audio.addEventListener('pause', () => {
+    if (switching || !playing || audio.ended) return;
+    if (endAt) remainMs = fading ? null : Math.max(0, endAt - Date.now());
+    endAt = null; fading = false; playing = false;
+    render();
+  });
+  audio.addEventListener('play', () => {
+    if (switching || playing || pendingPlay || !loopUrl) return;
+    playing = true;
+    if (timerMin > 0) endAt = Date.now() + (remainMs ?? timerMin * 60000);
+    remainMs = null;
+    if (audio.src !== loopUrl){ swapSrc(loopUrl, true); }
+    render();
+  });
+
+  // ---------- 定時檢查 ----------
+  function tick(){
+    if (playing && endAt){
+      const rem = endAt - Date.now();
+      if (rem <= 0){ stopAll('定時結束，已關閉'); return; }
+      if (!fading && rem <= FADE_SEC * 1000) startFade(rem);
+    }
+    renderCountdown();
+  }
+  setInterval(tick, 1000);
+  audio.addEventListener('timeupdate', tick);
+  document.addEventListener('visibilitychange', tick);
+
+  // ---------- Media Session（鎖定畫面） ----------
+  function setMediaSession(){
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: SHAPES[type].name, artist: '粉紅噪音', album: '遮蔽人聲',
+        artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }]
+      });
+      navigator.mediaSession.setActionHandler('play', () => play());
+      navigator.mediaSession.setActionHandler('pause', () => pause());
+      try { navigator.mediaSession.setActionHandler('stop', () => stopAll()); } catch (e) {}
+    } catch (e) {}
+  }
+
+  // ---------- UI ----------
+  function setStatus(s){ $('status').textContent = s; }
+  function fmt(ms){
+    const s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(ss).padStart(2, '0');
+  }
+  function renderCountdown(){
+    let t = '';
+    if (playing && endAt) t = (fading ? '淡出 ' : '') + fmt(endAt - Date.now());
+    else if (playing) t = '持續播放';
+    else if (remainMs) t = '剩 ' + fmt(remainMs);
+    $('countdown').textContent = t;
+  }
+  function spectrumSvg(fn){
+    const W = 92, H = 40, f0 = 50, f1 = 16000, n = 48;
+    const xs = f => (Math.log(f / f0) / Math.log(f1 / f0)) * W;
+    const pts = []; let mx = -1e9;
+    for (let i = 0; i <= n; i++){ const f = f0 * Math.pow(f1 / f0, i / n); const d = 20 * Math.log10(fn(f) * Math.sqrt(f)); /* 每八度能量（粉紅 = 平） */ pts.push([f, d]); if (d > mx) mx = d; }
+    const RANGE = 36;
+    const p = pts.map(([f, d]) => xs(f).toFixed(1) + ',' + (2 + Math.min(1, (mx - d) / RANGE) * (H - 4)).toFixed(1)).join(' ');
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      <rect x="${xs(1000)}" y="0" width="${xs(4000) - xs(1000)}" height="${H}" fill="rgba(255,143,184,.13)" rx="2"/>
+      <polyline points="${p}" fill="none" stroke="#ff8fb8" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>`;
+  }
+  function buildUI(){
+    $('types').innerHTML = ORDER.map(k => {
+      const s = SHAPES[k];
+      return `<div class="type" data-k="${k}"><div class="txt"><div class="name">${s.name}${s.badge ? `<span class="badge">${s.badge}</span>` : ''}</div>
+        <div class="desc">${s.desc}</div></div>${spectrumSvg(s.fn)}</div>`;
+    }).join('');
+    $('timers').innerHTML = TIMERS.map(m => `<button class="chip" data-m="${m}">${m === 0 ? '不關閉' : m < 60 ? m + ' 分' : (m / 60) + ' 小時'}</button>`).join('');
+    $('levels').innerHTML = LEVELS.map(l => `<button data-l="${l.k}">${l.n}</button>`).join('');
+
+    $('types').addEventListener('click', e => {
+      const el = e.target.closest('.type'); if (!el || el.dataset.k === type) return;
+      type = el.dataset.k; store.set('type', type);
+      data = null;
+      if (fading){ fading = false; if (playing && timerMin > 0) endAt = Date.now() + timerMin * 60000; }
+      requestGen(type);
+      if (playing) setMediaSession();
+      render();
+    });
+    $('timers').addEventListener('click', e => {
+      const el = e.target.closest('.chip'); if (!el) return;
+      timerMin = +el.dataset.m; store.set('timer', timerMin);
+      remainMs = null;
+      if (playing){ endAt = timerMin > 0 ? Date.now() + timerMin * 60000 : null; cancelFade(); }
+      render();
+    });
+    $('add15').onclick = () => adjust(15 * 60000);
+    $('sub15').onclick = () => adjust(-15 * 60000);
+    $('levels').addEventListener('click', e => {
+      const el = e.target.closest('button'); if (!el || el.dataset.l === level) return;
+      level = el.dataset.l; store.set('level', level);
+      rebuildLoop();
+      if (playing && !fading){
+        const t = audio.currentTime;
+        swapSrc(loopUrl, true);
+        try { audio.currentTime = t; } catch (err) {}
+      }
+      render();
+    });
+    $('playBtn').onclick = () => { (playing || pendingPlay) ? pause() : play(); };
+  }
+  function adjust(d){
+    if (playing && endAt){
+      endAt = Math.max(Date.now() + 60000, endAt + d);
+      if (fading && endAt - Date.now() > FADE_SEC * 1000) cancelFade();
+    } else if (remainMs){ remainMs = Math.max(60000, remainMs + d); }
+    renderCountdown();
+  }
+  function render(){
+    document.querySelectorAll('.type').forEach(el => el.classList.toggle('sel', el.dataset.k === type));
+    document.querySelectorAll('.chip').forEach(el => el.classList.toggle('sel', +el.dataset.m === timerMin));
+    document.querySelectorAll('#levels button').forEach(el => el.classList.toggle('sel', el.dataset.l === level));
+    const on = playing || pendingPlay;
+    $('playBtn').classList.toggle('on', playing);
+    $('iconPath').setAttribute('d', on ? 'M6 5h4v14H6zM14 5h4v14h-4z' : 'M8 5v14l11-7z');
+    $('addRow').style.display = (playing && endAt) || remainMs ? 'flex' : 'none';
+    if ('mediaSession' in navigator){ try { navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'; } catch (e) {} }
+    renderCountdown();
+  }
+
+  buildUI();
+  render();
+  requestGen(type);
+
+  if ('serviceWorker' in navigator){
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+})();
+</script>
+</body>
+</html>
