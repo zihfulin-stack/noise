@@ -1,5 +1,5 @@
 // 離線快取：頁面用「網路優先、失敗用快取」，其他檔案用快取優先
-const CACHE = 'pinknoise-v1';
+const CACHE = 'pinknoise-v2';
 const FILES = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

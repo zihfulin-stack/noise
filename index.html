@@ -84,9 +84,13 @@
 <h2>強度</h2>
 <div class="seg" id="levels"></div>
 
+<h2>播放模式</h2>
+<div class="seg" id="modes"></div>
+
 <p class="note">
   · 鎖定螢幕後會繼續播放，鎖定畫面也能暫停。音量用側邊音量鍵調；如果最小音量還是太大聲，就把「強度」調低。<br>
   · 定時結束前 30 秒會慢慢淡出。<br>
+  · 播放模式：「無縫 A / B」循環完全不會斷。鎖屏後如果 A 會停就換 B；B 也不行再用「相容」（鎖屏時每 48 秒會斷一下）。<br>
   · 右邊小圖是每個八度的能量（50 Hz–16 kHz，標準粉紅 = 平線），粉紅色區塊是 1–4 kHz 人聲子音頻段，這一段能量越多，遮蔽人聲的效果越好。
 </p>
 
@@ -224,6 +228,7 @@ function dspCore(){
   const ORDER = ['speech', 'pink', 'soft', 'rain', 'deep'];
   const TIMERS = [0, 15, 30, 45, 60, 90, 120];
   const LEVELS = [{ k: 'low', n: '低', g: 0.25 }, { k: 'mid', n: '中', g: 0.5 }, { k: 'high', n: '高', g: 1.0 }];
+  const MODES = [{ k: 'wa', n: '無縫 A' }, { k: 'ws', n: '無縫 B' }, { k: 'el', n: '相容' }];
   const FADE_SEC = 30;
 
   const $ = id => document.getElementById(id);
@@ -236,15 +241,16 @@ function dspCore(){
   let type = store.get('type', 'speech'); if (!SHAPES[type]) type = 'speech';
   let timerMin = store.get('timer', 60); if (!TIMERS.includes(timerMin)) timerMin = 60;
   let level = store.get('level', 'high'); if (!LEVELS.find(l => l.k === level)) level = 'high';
+  let mode = store.get('mode', 'wa'); if (!MODES.find(m => m.k === mode)) mode = 'wa';
 
-  let data = null;        // { type, L, R }
-  let loopUrl = null, fadeUrl = null;
-  let playing = false, fading = false, switching = false;
-  let endAt = null;       // 定時結束的時間戳（ms）
-  let remainMs = null;    // 暫停時保留剩餘時間
-  let pendingPlay = false, genBusy = false, genQueued = null;
+  let data = null;                    // { type, L, R }
+  let playing = false, pendingPlay = false, switching = false;
+  let endAt = null, remainMs = null;  // 定時結束時間戳 / 暫停時剩餘
+  let genBusy = false, genQueued = null;
 
-  // ---------- Worker ----------
+  const levelGain = () => LEVELS.find(l => l.k === level).g;
+
+  // ================= Worker：產生噪音 =================
   const workerSrc =
     'const SR=' + SR + ';const NFFT=' + NFFT + ';' +
     makeShapes.toString() + dspCore.toString() +
@@ -256,12 +262,14 @@ function dspCore(){
     const { type: t, L, R } = e.data;
     if (genQueued && genQueued !== t){ const q = genQueued; genQueued = null; requestGen(q); return; }
     genQueued = null;
-    if (t !== type) { requestGen(type); return; }
+    if (t !== type){ requestGen(type); return; }
     data = { type: t, L, R };
-    rebuildLoop();
     setStatus(playing || pendingPlay ? '' : '已就緒');
-    if (pendingPlay){ pendingPlay = false; startPlayback(); }
-    else if (playing && !fading){ swapSrc(loopUrl, true); }
+    if (pendingPlay){ pendingPlay = false; startPlayback(); return; }
+    if (playing){
+      if (mode === 'el'){ if (!EL.fading){ EL.build(); EL.swapSrc(EL.loopUrl, true); } }
+      else WA.swap(data);
+    }
   };
   function requestGen(t){
     if (genBusy){ genQueued = t; return; }
@@ -270,137 +278,236 @@ function dspCore(){
     worker.postMessage({ type: t });
   }
 
-  // ---------- WAV ----------
-  function levelGain(){ return LEVELS.find(l => l.k === level).g; }
-  function encodeWav(L, R, start, frames, gain, fade){
-    const N = L.length;
-    const buf = new ArrayBuffer(44 + frames * 4), v = new DataView(buf);
-    const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-    ws(0, 'RIFF'); v.setUint32(4, 36 + frames * 4, true); ws(8, 'WAVE');
-    ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
-    v.setUint32(24, SR, true); v.setUint32(28, SR * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
-    ws(36, 'data'); v.setUint32(40, frames * 4, true);
-    const out = new Int16Array(buf, 44, frames * 2);
-    for (let i = 0; i < frames; i++){
-      const idx = (start + i) & (N - 1);
-      const g = fade ? gain * 0.5 * (1 + Math.cos(Math.PI * i / frames)) : gain;
-      let l = L[idx] * g * 32767, r = R[idx] * g * 32767;
-      out[2 * i] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
-      out[2 * i + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+  // ================= 引擎 1：Web Audio（無縫 A / B） =================
+  // A：直接輸出到喇叭，搭配 navigator.audioSession = 'playback'
+  // B：經 MediaStreamDestination 交給 <audio> 播放（走 iOS 媒體播放路徑）
+  const WA = {
+    ctx: null, master: null, timer: null, streamDest: null, cur: null, buf: null, bufType: null,
+    ensure(){
+      if (this.ctx) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC({ latencyHint: 'playback' });
+      this.master = this.ctx.createGain();
+      this.timer = this.ctx.createGain();
+      this.master.connect(this.timer);
+      this.ctx.onstatechange = onCtxState;
+    },
+    route(){
+      try { this.timer.disconnect(); } catch (e) {}
+      if (mode === 'ws'){
+        if (!this.streamDest) this.streamDest = this.ctx.createMediaStreamDestination();
+        this.timer.connect(this.streamDest);
+        if (audio.srcObject !== this.streamDest.stream){ audio.removeAttribute('src'); audio.loop = false; audio.srcObject = this.streamDest.stream; }
+      } else {
+        this.timer.connect(this.ctx.destination);
+      }
+    },
+    makeBuffer(d){
+      const b = this.ctx.createBuffer(2, d.L.length, SR);
+      b.copyToChannel(d.L, 0); b.copyToChannel(d.R, 1);
+      return b;
+    },
+    newSrc(buf, offset, fadeIn){
+      const ctx = this.ctx, s = ctx.createBufferSource(), g = ctx.createGain();
+      s.buffer = buf; s.loop = true;                      // 取樣精準的無縫循環
+      s.connect(g); g.connect(this.master);
+      const t = ctx.currentTime;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + fadeIn);
+      s.start(t, offset % buf.duration);
+      return { s, g };
+    },
+    outputOn(){
+      this.ctx.resume().catch(() => {});
+      if (mode === 'ws'){ switching = true; const p = audio.play(); const d = () => switching = false; p && p.then ? p.then(d, d) : d(); }
+    },
+    start(){
+      this.ensure(); this.route(); this.outputOn();
+      if (!this.buf || this.bufType !== data.type){ this.buf = this.makeBuffer(data); this.bufType = data.type; }
+      this.master.gain.cancelScheduledValues(0); this.master.gain.value = levelGain();
+      this.cur = this.newSrc(this.buf, 0, 0.3);
+    },
+    swap(d){                                               // 換種類：交叉淡化 1.2 秒
+      if (!this.ctx || !this.cur){ this.buf = null; return; }
+      const nb = this.makeBuffer(d); this.buf = nb; this.bufType = d.type;
+      const old = this.cur, t = this.ctx.currentTime;
+      old.g.gain.cancelScheduledValues(t); old.g.gain.setValueAtTime(old.g.gain.value, t);
+      old.g.gain.linearRampToValueAtTime(0, t + 1.2); old.s.stop(t + 1.3);
+      this.cur = this.newSrc(nb, 0, 1.2);
+    },
+    pause(){
+      if (!this.ctx) return;
+      if (mode === 'ws'){ switching = true; audio.pause(); switching = false; }
+      this.ctx.suspend().catch(() => {});
+    },
+    stopSources(){
+      if (this.cur){ try { this.cur.s.stop(); } catch (e) {} try { this.cur.s.disconnect(); } catch (e) {} this.cur = null; }
+    },
+    stop(){
+      this.stopSources();
+      if (this.ctx){ this.timer.gain.cancelScheduledValues(0); this.timer.gain.value = 1; }
+      this.pause();
+    },
+    setLevel(g){
+      if (!this.ctx) return;
+      const p = this.master.gain, t = this.ctx.currentTime;
+      p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(g, t + 0.3);
+    },
+    // 定時：在音訊執行緒上排好淡出，鎖屏時 JS 被降速也會準時變安靜
+    schedule(endAtMs){
+      if (!this.ctx) return;
+      const p = this.timer.gain, now = this.ctx.currentTime;
+      p.cancelScheduledValues(now); p.setValueAtTime(p.value, now);
+      if (!endAtMs){ p.linearRampToValueAtTime(1, now + 0.5); return; }
+      const tEnd = now + Math.max(0.05, (endAtMs - Date.now()) / 1000), fs = tEnd - FADE_SEC;
+      if (fs > now + 0.5){ p.linearRampToValueAtTime(1, now + 0.5); p.setValueAtTime(1, fs); p.linearRampToValueAtTime(0, tEnd); }
+      else p.linearRampToValueAtTime(0, tEnd);
     }
-    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  };
+  function onCtxState(){
+    if (mode === 'el' || !WA.ctx) return;
+    const st = WA.ctx.state;
+    if (playing && st !== 'running'){                      // 被系統中斷（來電等）
+      if (endAt){ const r = endAt - Date.now(); remainMs = r > FADE_SEC * 1000 ? r : null; }
+      endAt = null; playing = false; render();
+    } else if (!playing && !pendingPlay && st === 'running' && WA.cur){   // 系統自動恢復
+      playing = true;
+      endAt = timerMin > 0 ? Date.now() + (remainMs ?? timerMin * 60000) : null; remainMs = null;
+      WA.schedule(endAt); render();
+    }
   }
-  function rebuildLoop(){
-    if (!data) return;
-    const old = loopUrl;
-    loopUrl = encodeWav(data.L, data.R, 0, data.L.length, levelGain(), false);
-    if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
-  }
-  // 0.2 秒靜音，用來在使用者點擊當下解鎖 iOS 的音訊元素
-  const silentUrl = (() => {
-    const z = new Float32Array(8820);
-    return encodeWav(z, z, 0, 8820, 0, false);
-  })();
 
-  // ---------- 播放控制 ----------
-  function swapSrc(url, loop){
-    switching = true;
-    audio.loop = loop;
-    audio.src = url;
-    const p = audio.play();
-    const done = () => { switching = false; };
-    if (p && p.then) p.then(done, err => { done(); onPlayError(err); }); else done();
-  }
+  // ================= 引擎 2：<audio loop>（相容模式，鎖屏時每圈會斷一下） =================
+  const EL = {
+    loopUrl: null, loopKey: null, fadeUrl: null, fading: false,
+    encodeWav(L, R, start, frames, gain, fade){
+      const N = L.length;
+      const buf = new ArrayBuffer(44 + frames * 4), v = new DataView(buf);
+      const ws = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      ws(0, 'RIFF'); v.setUint32(4, 36 + frames * 4, true); ws(8, 'WAVE');
+      ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+      v.setUint32(24, SR, true); v.setUint32(28, SR * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true);
+      ws(36, 'data'); v.setUint32(40, frames * 4, true);
+      const out = new Int16Array(buf, 44, frames * 2);
+      for (let i = 0; i < frames; i++){
+        const idx = (start + i) & (N - 1);
+        const g = fade ? gain * 0.5 * (1 + Math.cos(Math.PI * i / frames)) : gain;
+        const l = L[idx] * g * 32767, r = R[idx] * g * 32767;
+        out[2 * i] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+        out[2 * i + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+      }
+      return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+    },
+    build(){
+      if (!data) return;
+      const key = data.type + '/' + level;
+      if (this.loopUrl && this.loopKey === key) return;
+      const old = this.loopUrl;
+      this.loopUrl = this.encodeWav(data.L, data.R, 0, data.L.length, levelGain(), false);
+      this.loopKey = key;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+    },
+    swapSrc(url, loop){
+      switching = true;
+      if (audio.srcObject) audio.srcObject = null;
+      audio.loop = loop; audio.src = url;
+      const p = audio.play(), done = () => { switching = false; };
+      if (p && p.then) p.then(done, () => { done(); onPlayError(); }); else done();
+    },
+    startFade(remMs){
+      if (!data) return;
+      this.fading = true;
+      const sec = Math.max(1, Math.min(FADE_SEC, remMs / 1000));
+      const pos = Math.floor((audio.currentTime || 0) * SR) & (data.L.length - 1);
+      const old = this.fadeUrl;
+      this.fadeUrl = this.encodeWav(data.L, data.R, pos, Math.floor(sec * SR), levelGain(), true);
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
+      this.swapSrc(this.fadeUrl, false);
+      endAt = Date.now() + sec * 1000;
+    },
+    cancelFade(){ if (!this.fading) return; this.fading = false; this.build(); this.swapSrc(this.loopUrl, true); }
+  };
+  const silentUrl = (() => { const z = new Float32Array(8820); return EL.encodeWav(z, z, 0, 8820, 0, false); })();
+
+  // ================= 播放控制 =================
   function onPlayError(){
     playing = false; pendingPlay = false;
     setStatus('播放被系統擋下，請再按一次播放');
     render();
   }
   function startPlayback(){
-    playing = true; fading = false;
-    if (timerMin > 0) endAt = Date.now() + (remainMs ?? timerMin * 60000);
-    else endAt = null;
+    playing = true;
+    endAt = timerMin > 0 ? Date.now() + (remainMs ?? timerMin * 60000) : null;
     remainMs = null;
-    swapSrc(loopUrl, true);
-    setMediaSession();
-    setStatus('');
-    render();
+    if (mode === 'el'){
+      EL.fading = false; EL.build(); EL.swapSrc(EL.loopUrl, true);
+    } else {
+      if (WA.cur && WA.bufType === data.type){ WA.route(); WA.outputOn(); }   // 從暫停繼續
+      else { WA.stopSources(); WA.start(); }
+      WA.schedule(endAt);
+    }
+    setMediaSession(); setStatus(''); render();
   }
   function play(){
     if ('audioSession' in navigator){ try { navigator.audioSession.type = 'playback'; } catch (e) {} }
-    if (!loopUrl){
-      // 還在產生 → 先用靜音解鎖，產生完自動開始
+    if (!data){
       pendingPlay = true;
-      switching = true; audio.loop = false; audio.src = silentUrl;
-      const p = audio.play(); if (p && p.then) p.then(() => switching = false, () => switching = false);
-      setStatus('產生中，好了會自動播放…');
-      render();
+      // 在點擊當下先解鎖音訊，產生完自動開始
+      if (mode === 'el'){
+        switching = true; audio.loop = false; audio.src = silentUrl;
+        const p = audio.play(); if (p && p.then) p.then(() => switching = false, () => switching = false);
+      } else { WA.ensure(); WA.route(); WA.outputOn(); }
+      setStatus('產生中，好了會自動播放…'); render();
       return;
     }
     startPlayback();
   }
-  function pause(){                       // 使用者暫停：保留剩餘時間
-    if (endAt) remainMs = Math.max(0, endAt - Date.now());
-    if (fading){ remainMs = null; }       // 淡出中被暫停 → 下次從完整定時重新開始
-    endAt = null; fading = false; playing = false; pendingPlay = false;
-    switching = true; audio.pause(); switching = false;
+  function pause(){
+    if (endAt){ const r = endAt - Date.now(); remainMs = r > FADE_SEC * 1000 ? r : null; }  // 淡出中暫停 → 下次重新計時
+    endAt = null; playing = false; pendingPlay = false;
+    if (mode === 'el'){ if (EL.fading){ EL.fading = false; EL.loopKey = null; } switching = true; audio.pause(); switching = false; }
+    else WA.pause();
     render();
   }
-  function stopAll(msg){                  // 定時到 → 完全停止
-    playing = false; fading = false; endAt = null; remainMs = null; pendingPlay = false;
-    switching = true; audio.pause(); switching = false;
-    if (loopUrl){ audio.loop = true; audio.src = loopUrl; }
-    setStatus(msg || '');
-    render();
-  }
-  function startFade(remMs){
-    if (!data) return;
-    fading = true;
-    const sec = Math.max(1, Math.min(FADE_SEC, remMs / 1000));
-    const pos = Math.floor((audio.currentTime || 0) * SR) & (data.L.length - 1);
-    const old = fadeUrl;
-    fadeUrl = encodeWav(data.L, data.R, pos, Math.floor(sec * SR), levelGain(), true);
-    if (old) setTimeout(() => URL.revokeObjectURL(old), 3000);
-    swapSrc(fadeUrl, false);
-    endAt = Date.now() + sec * 1000;
-  }
-  function cancelFade(){
-    if (!fading) return;
-    fading = false;
-    swapSrc(loopUrl, true);
+  function stopAll(msg){
+    playing = false; endAt = null; remainMs = null; pendingPlay = false;
+    if (mode === 'el'){
+      EL.fading = false;
+      switching = true; audio.pause(); switching = false;
+      if (EL.loopUrl){ audio.loop = true; audio.src = EL.loopUrl; }
+    } else WA.stop();
+    setStatus(msg || ''); render();
   }
 
-  audio.addEventListener('ended', () => { if (fading) stopAll('定時結束，已關閉'); });
-  // 系統造成的暫停 / 繼續（鎖定畫面控制、來電、拔耳機…）
+  // <audio> 的系統暫停 / 繼續（鎖定畫面控制、拔耳機…）
+  audio.addEventListener('ended', () => { if (mode === 'el' && EL.fading) stopAll('定時結束，已關閉'); });
   audio.addEventListener('pause', () => {
-    if (switching || !playing || audio.ended) return;
-    if (endAt) remainMs = fading ? null : Math.max(0, endAt - Date.now());
-    endAt = null; fading = false; playing = false;
-    render();
+    if (switching || !playing || audio.ended || mode === 'wa') return;
+    pause();
   });
   audio.addEventListener('play', () => {
-    if (switching || playing || pendingPlay || !loopUrl) return;
-    playing = true;
-    if (timerMin > 0) endAt = Date.now() + (remainMs ?? timerMin * 60000);
-    remainMs = null;
-    if (audio.src !== loopUrl){ swapSrc(loopUrl, true); }
-    render();
+    if (switching || playing || pendingPlay || !data || mode === 'wa') return;
+    startPlayback();
   });
 
-  // ---------- 定時檢查 ----------
+  // ================= 定時檢查（畫面倒數 + 收尾） =================
   function tick(){
     if (playing && endAt){
       const rem = endAt - Date.now();
-      if (rem <= 0){ stopAll('定時結束，已關閉'); return; }
-      if (!fading && rem <= FADE_SEC * 1000) startFade(rem);
+      if (mode === 'el'){
+        if (rem <= 0){ stopAll('定時結束，已關閉'); return; }
+        if (!EL.fading && rem <= FADE_SEC * 1000) EL.startFade(rem);
+      } else if (rem <= -300){ stopAll('定時結束，已關閉'); return; }   // 聲音早已由排程淡到 0
     }
     renderCountdown();
   }
   setInterval(tick, 1000);
   audio.addEventListener('timeupdate', tick);
-  document.addEventListener('visibilitychange', tick);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && playing && mode !== 'el' && WA.ctx && WA.ctx.state !== 'running') WA.outputOn();
+    tick();
+  });
 
-  // ---------- Media Session（鎖定畫面） ----------
+  // ================= Media Session（鎖定畫面） =================
   function setMediaSession(){
     if (!('mediaSession' in navigator)) return;
     try {
@@ -414,15 +521,15 @@ function dspCore(){
     } catch (e) {}
   }
 
-  // ---------- UI ----------
+  // ================= UI =================
   function setStatus(s){ $('status').textContent = s; }
   function fmt(ms){
-    const s = Math.ceil(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    const s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
     return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(ss).padStart(2, '0');
   }
   function renderCountdown(){
     let t = '';
-    if (playing && endAt) t = (fading ? '淡出 ' : '') + fmt(endAt - Date.now());
+    if (playing && endAt){ const r = endAt - Date.now(); t = (r <= FADE_SEC * 1000 ? '淡出 ' : '') + fmt(r); }
     else if (playing) t = '持續播放';
     else if (remainMs) t = '剩 ' + fmt(remainMs);
     $('countdown').textContent = t;
@@ -431,7 +538,11 @@ function dspCore(){
     const W = 92, H = 40, f0 = 50, f1 = 16000, n = 48;
     const xs = f => (Math.log(f / f0) / Math.log(f1 / f0)) * W;
     const pts = []; let mx = -1e9;
-    for (let i = 0; i <= n; i++){ const f = f0 * Math.pow(f1 / f0, i / n); const d = 20 * Math.log10(fn(f) * Math.sqrt(f)); /* 每八度能量（粉紅 = 平） */ pts.push([f, d]); if (d > mx) mx = d; }
+    for (let i = 0; i <= n; i++){
+      const f = f0 * Math.pow(f1 / f0, i / n);
+      const d = 20 * Math.log10(fn(f) * Math.sqrt(f)); /* 每八度能量（粉紅 = 平） */
+      pts.push([f, d]); if (d > mx) mx = d;
+    }
     const RANGE = 36;
     const p = pts.map(([f, d]) => xs(f).toFixed(1) + ',' + (2 + Math.min(1, (mx - d) / RANGE) * (H - 4)).toFixed(1)).join(' ');
     return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -447,12 +558,12 @@ function dspCore(){
     }).join('');
     $('timers').innerHTML = TIMERS.map(m => `<button class="chip" data-m="${m}">${m === 0 ? '不關閉' : m < 60 ? m + ' 分' : (m / 60) + ' 小時'}</button>`).join('');
     $('levels').innerHTML = LEVELS.map(l => `<button data-l="${l.k}">${l.n}</button>`).join('');
+    $('modes').innerHTML = MODES.map(m => `<button data-m="${m.k}">${m.n}</button>`).join('');
 
     $('types').addEventListener('click', e => {
       const el = e.target.closest('.type'); if (!el || el.dataset.k === type) return;
       type = el.dataset.k; store.set('type', type);
       data = null;
-      if (fading){ fading = false; if (playing && timerMin > 0) endAt = Date.now() + timerMin * 60000; }
       requestGen(type);
       if (playing) setMediaSession();
       render();
@@ -461,7 +572,10 @@ function dspCore(){
       const el = e.target.closest('.chip'); if (!el) return;
       timerMin = +el.dataset.m; store.set('timer', timerMin);
       remainMs = null;
-      if (playing){ endAt = timerMin > 0 ? Date.now() + timerMin * 60000 : null; cancelFade(); }
+      if (playing){
+        endAt = timerMin > 0 ? Date.now() + timerMin * 60000 : null;
+        if (mode === 'el') EL.cancelFade(); else WA.schedule(endAt);
+      }
       render();
     });
     $('add15').onclick = () => adjust(15 * 60000);
@@ -469,12 +583,19 @@ function dspCore(){
     $('levels').addEventListener('click', e => {
       const el = e.target.closest('button'); if (!el || el.dataset.l === level) return;
       level = el.dataset.l; store.set('level', level);
-      rebuildLoop();
-      if (playing && !fading){
-        const t = audio.currentTime;
-        swapSrc(loopUrl, true);
-        try { audio.currentTime = t; } catch (err) {}
-      }
+      if (mode === 'el'){
+        if (playing && !EL.fading){ const t = audio.currentTime; EL.build(); EL.swapSrc(EL.loopUrl, true); try { audio.currentTime = t; } catch (err) {} }
+      } else WA.setLevel(levelGain());
+      render();
+    });
+    $('modes').addEventListener('click', e => {
+      const el = e.target.closest('button'); if (!el || el.dataset.m === mode) return;
+      const was = playing || pendingPlay;
+      if (was) stopAll();
+      WA.stopSources();
+      if (audio.srcObject){ audio.srcObject = null; }
+      mode = el.dataset.m; store.set('mode', mode);
+      setStatus(was ? '已切換模式，請再按一次播放' : (data ? '已就緒' : $('status').textContent));
       render();
     });
     $('playBtn').onclick = () => { (playing || pendingPlay) ? pause() : play(); };
@@ -482,7 +603,8 @@ function dspCore(){
   function adjust(d){
     if (playing && endAt){
       endAt = Math.max(Date.now() + 60000, endAt + d);
-      if (fading && endAt - Date.now() > FADE_SEC * 1000) cancelFade();
+      if (mode === 'el'){ if (EL.fading && endAt - Date.now() > FADE_SEC * 1000) EL.cancelFade(); }
+      else WA.schedule(endAt);
     } else if (remainMs){ remainMs = Math.max(60000, remainMs + d); }
     renderCountdown();
   }
@@ -490,6 +612,7 @@ function dspCore(){
     document.querySelectorAll('.type').forEach(el => el.classList.toggle('sel', el.dataset.k === type));
     document.querySelectorAll('.chip').forEach(el => el.classList.toggle('sel', +el.dataset.m === timerMin));
     document.querySelectorAll('#levels button').forEach(el => el.classList.toggle('sel', el.dataset.l === level));
+    document.querySelectorAll('#modes button').forEach(el => el.classList.toggle('sel', el.dataset.m === mode));
     const on = playing || pendingPlay;
     $('playBtn').classList.toggle('on', playing);
     $('iconPath').setAttribute('d', on ? 'M6 5h4v14H6zM14 5h4v14h-4z' : 'M8 5v14l11-7z');
